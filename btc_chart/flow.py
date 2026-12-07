@@ -128,7 +128,7 @@ def catch_up(live: dict[str, Any], start_id: int, now_ms: int, budget_sec: float
              sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.time) -> int:
     """Page aggTrades from ``live['cursor']`` (or ``start_id``) into ``live['hours']`` until now or the budget ends."""
     hours = {int(k): v for k, v in live["hours"].items()}
-    cursor = live.get("cursor") or start_id
+    cursor = max(live.get("cursor") or 0, start_id)   # never behind the archive: its newest day already covers older trades (and the REST id window is only ~2 days)
     deadline = clock() + budget_sec
     calls = 0
     while clock() < deadline:

@@ -148,3 +148,10 @@ def test_collect_keeps_each_market_in_its_own_cache_and_skips_downloads_past_the
                      clock=lambda: next(ticks, 99.0), archive_budget_sec=5.0)
     assert got == ["2026-11-09"] and (tmp_path / "flow_spot" / "2026-11-09.json").exists() and not (tmp_path / "flow").exists()
     assert len(p["t"]) == 24                                     # the one downloaded day is enough to draw
+
+
+def test_catch_up_starts_after_the_archive_even_when_the_saved_cursor_is_older():
+    seen = []
+    live = {"hours": {}, "cursor": 10}
+    flow.catch_up(live, 5000, 10_000_000, 5.0, lambda fid: seen.append(fid) or [], sleep=lambda s: None)
+    assert seen == [5000]
