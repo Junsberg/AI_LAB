@@ -155,3 +155,19 @@ def test_catch_up_starts_after_the_archive_even_when_the_saved_cursor_is_older()
     live = {"hours": {}, "cursor": 10}
     flow.catch_up(live, 5000, 10_000_000, 5.0, lambda fid: seen.append(fid) or [], sleep=lambda s: None)
     assert seen == [5000]
+
+
+def test_catch_up_keeps_progress_when_the_api_errors_midway():
+    from btc_chart import sources
+
+    n = []
+
+    def rest(fid):
+        n.append(fid)
+        if len(n) == 2:
+            raise sources.SourceError("HTTP 429")
+        return [{"a": fid + i, "p": "80000.0", "q": "0.01", "T": 1_000_000 + i, "m": False} for i in range(1000)]
+
+    live = {"hours": {}, "cursor": 0}
+    flow.catch_up(live, 0, 10**12, 30.0, rest, sleep=lambda s: None)
+    assert live["cursor"] == 1000 and live["hours"]

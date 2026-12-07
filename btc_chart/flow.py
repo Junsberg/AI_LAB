@@ -132,7 +132,11 @@ def catch_up(live: dict[str, Any], start_id: int, now_ms: int, budget_sec: float
     deadline = clock() + budget_sec
     calls = 0
     while clock() < deadline:
-        rows = rest(cursor)
+        try:
+            rows = rest(cursor)
+        except src.SourceError as e:   # rate limit or a hiccup: keep what is already counted, the next build continues from the cursor
+            print(f"[flow] stopped early: {str(e)[:100]}", file=sys.stderr)
+            break
         calls += 1
         if not rows:
             break
@@ -141,7 +145,7 @@ def catch_up(live: dict[str, Any], start_id: int, now_ms: int, budget_sec: float
         cursor = int(rows[-1]["a"]) + 1
         if len(rows) < 1000 or int(rows[-1]["T"]) >= now_ms - 2000:
             break
-        sleep(0.5)   # aggTrades weighs 20: stay under the 2400/min limit
+        sleep(0.7)   # aggTrades weighs 20: stay clearly under the 2400/min limit
     live["hours"] = {str(k): v for k, v in hours.items()}
     live["cursor"] = cursor
     return calls
