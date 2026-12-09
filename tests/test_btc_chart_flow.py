@@ -171,3 +171,23 @@ def test_catch_up_keeps_progress_when_the_api_errors_midway():
     live = {"hours": {}, "cursor": 0}
     flow.catch_up(live, 0, 10**12, 30.0, rest, sleep=lambda s: None)
     assert live["cursor"] == 1000 and live["hours"]
+
+
+def test_one_failing_archive_day_does_not_blank_the_chart(tmp_path):
+    now = int(datetime(2026, 11, 10, 6, tzinfo=timezone.utc).timestamp() * 1000)
+
+    def fetch(day):
+        if day == "2026-11-08":
+            raise TimeoutError("slow archive")
+        if day == "2026-11-07":
+            return b"not a zip"
+        ms = int(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp() * 1000)
+        lines = ["agg_trade_id,price,quantity,first_trade_id,last_trade_id,transact_time,is_buyer_maker"]
+        lines += [f"{5000 + h},80000.0,1.0,1,1,{ms + h * H + 5},false" for h in range(24)]
+        b = io.BytesIO()
+        with zipfile.ZipFile(b, "w") as z:
+            z.writestr("x.csv", "\n".join(lines))
+        return b.getvalue()
+
+    p = flow.collect(tmp_path, now, 1.0, days=4, fetch=fetch, rest=lambda fid: [], sleep=lambda s: None)
+    assert len(p["t"]) >= 24    # the good days are still drawn

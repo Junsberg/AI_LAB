@@ -327,3 +327,70 @@ def test_compare_sends_one_request_per_effort_and_writes_report(tmp_path):
     md = (tmp_path / "ai_compare_claude-opus-5-5.md").read_text(encoding="utf-8")
     assert "## xhigh" in md and ANSWER["headline"] in md
     assert ai.load_state(tmp_path / "ai.json")["spend"]["total_usd"] == pytest.approx(sum(r["cost_usd"] for r in rows.values()))
+
+
+# ---------------------------------------------------------------- audit fixes
+
+
+def _pending_state(tmp_path, submitted_ms=NOW - 3 * HOUR):
+    c = FakeClient(ended=False)
+    run(tmp_path, c, now_ms=NOW - 3 * HOUR)
+    st = ai.load_state(tmp_path / ai.STATE_NAME)
+    assert st["jobs"]["hourly"]["pending"]
+    return c, st
+
+
+def test_result_read_error_keeps_the_batch_for_the_next_build(tmp_path):
+    c, _ = _pending_state(tmp_path)
+    c.ended = True
+    ok_results = c.results
+    c.messages.batches.results = lambda id: (_ for _ in ()).throw(OSError("network down"))
+    run(tmp_path, c, now_ms=NOW)
+    assert ai.load_state(tmp_path / ai.STATE_NAME)["jobs"]["hourly"]["pending"]   # not forgotten
+    c.messages.batches.results = ok_results
+    info = run(tmp_path, c, now_ms=NOW + 1000)
+    assert info["hourly"]["analysis"]["headline"] == ANSWER["headline"]
+
+
+def test_unparseable_answer_still_costs_budget(tmp_path):
+    c = FakeClient(text="not json")
+    run(tmp_path, c)
+    st = ai.load_state(tmp_path / ai.STATE_NAME)
+    assert st["spend"]["total_usd"] > 0 and sum(v["usd"] for v in st["spend"]["by_day"].values()) == pytest.approx(st["spend"]["total_usd"])
+    assert st["jobs"]["hourly"]["analysis"] is None and "unparseable" in st["jobs"]["hourly"]["last_error"]
+
+
+def test_late_collection_keeps_the_submit_time_as_report_time(tmp_path):
+    c, _ = _pending_state(tmp_path)
+    c.ended = True
+    run(tmp_path, c, now_ms=NOW)
+    j = ai.load_state(tmp_path / ai.STATE_NAME)["jobs"]["hourly"]
+    assert j["generated_ms"] == NOW - 3 * HOUR
+
+
+def test_failing_retrieve_cannot_block_a_job_forever(tmp_path):
+    c, _ = _pending_state(tmp_path)
+    c.messages.batches.retrieve = lambda id: (_ for _ in ()).throw(OSError("404"))
+    run(tmp_path, c, now_ms=NOW)   # 3 h old: keeps waiting
+    assert ai.load_state(tmp_path / ai.STATE_NAME)["jobs"]["hourly"]["pending"]
+    run(tmp_path, c, now_ms=NOW + 4 * HOUR)   # > 6 h: dropped
+    assert not ai.load_state(tmp_path / ai.STATE_NAME)["jobs"]["hourly"]["pending"]
+
+
+def test_compare_spend_counts_in_the_rolling_cap(tmp_path, monkeypatch):
+    c = FakeClient()
+    monkeypatch.setattr(ai.time, "time", lambda: NOW / 1000)
+    ai.compare(payload(), tmp_path, ("high",), client=c, fetch=tf_facts, sleep=lambda s: None)
+    st = ai.load_state(tmp_path / ai.STATE_NAME)
+    assert st["spend"]["total_usd"] > 0
+    assert ai._spent(st, ai._cfg(), NOW) == pytest.approx(st["spend"]["total_usd"])
+
+
+def test_dated_and_unknown_model_ids_are_not_underpriced():
+    assert ai.batch_cost("claude-fable-5-2-20261201", 1_000_000, 0) == ai.batch_cost("claude-fable-5-2", 1_000_000, 0)
+    assert ai.batch_cost("claude-something-new", 1_000_000, 0) >= ai.batch_cost("claude-fable-5-2", 1_000_000, 0)
+
+
+def test_state_file_is_written_atomically(tmp_path):
+    run(tmp_path, FakeClient())
+    assert (tmp_path / ai.STATE_NAME).exists() and not list(tmp_path.glob("*.tmp"))

@@ -876,7 +876,7 @@ function flowView() {
   const tfMs = TFS[S.tf], idx = S.times.map(t => { const end = t + Math.max(tfMs - HOUR, 0); let lo = 0, hi = F.t.length - 1, r = -1; while (lo <= hi) { const m = (lo + hi) >> 1; if (F.t[m] <= end) { r = m; lo = m + 1; } else hi = m - 1; } return r; });
   const out = {};
   for (const l of Object.keys(FLOW_SHOW)) {
-    const raw = idx.map((j, i) => (j < 0 || S.times[i] < F.t[0]) ? null : F.series[l][j]);
+    const raw = idx.map((j, i) => (j < 0 || S.times[i] < F.t[0] || (F.asof && S.times[i] >= F.asof)) ? null : F.series[l][j]);   // no data yet (catch-up behind / PC was off): leave a gap, not a flat line
     let base = null; for (let i = state.i0; i <= state.i1; i++) if (raw[i] != null) { base = raw[i]; break; }
     if (base == null) { out[l] = raw.map(() => null); continue; }
     let lo = Infinity, hi = -Infinity;

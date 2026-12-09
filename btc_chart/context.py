@@ -184,6 +184,12 @@ def _big(v: float | None) -> str:
     return ("-" if v < 0 else "") + s
 
 
+def _v(d: dict[str, Any], k: str) -> Any:
+    """d[k] for display; a missing key *or a None value* shows a dash (dict.get's default ignores None)."""
+    x = d.get(k)
+    return "–" if x is None else x
+
+
 def _usd(v: float | None) -> str:
     return "–" if v is None else ("-$" if v < 0 else "$") + _big(abs(v))
 
@@ -199,14 +205,14 @@ def display_rows(m: dict[str, Any]) -> list[dict[str, str]]:
     if de:
         add("파생", "펀딩비 (8h)", _sgn(de.get("funding_rate_8h_pct"), ".4f") + "%", f"7일 평균 {_sgn(de.get('funding_avg_7d_pct'), '.4f')}%")
         g = de.get("long_short_account_ratio") or {}
-        add("파생", "롱/숏 계정 비율", f"{g.get('now', '–')}", f"롱 {g.get('long_pct', '–')}% · 24h 전 {g.get('24h_ago', '–')}")
+        add("파생", "롱/숏 계정 비율", f"{_v(g, 'now')}", f"롱 {_v(g, 'long_pct')}% · 24h 전 {_v(g, '24h_ago')}")
         t = de.get("top_trader_long_short_position_ratio") or {}
-        add("파생", "탑트레이더 롱/숏", f"{t.get('now', '–')}", f"24h 전 {t.get('24h_ago', '–')}")
+        add("파생", "탑트레이더 롱/숏", f"{_v(t, 'now')}", f"24h 전 {_v(t, '24h_ago')}")
         add("파생", "선물 베이시스", _sgn(de.get("perp_basis_pct"), ".3f") + "%", "마크 − 인덱스")
         k = de.get("taker_buy_sell_ratio") or {}
-        add("파생", "테이커 매수/매도", f"{k.get('avg_24h', '–')}", f"24h 평균 · 현재 {k.get('now', '–')}")
+        add("파생", "테이커 매수/매도", f"{_v(k, 'avg_24h')}", f"24h 평균 · 현재 {_v(k, 'now')}")
     if oc:
-        add("온체인", "MVRV", f"{oc.get('mvrv', '–')}", f"7일 전 {oc.get('mvrv_7d_ago', '–')}")
+        add("온체인", "MVRV", f"{_v(oc, 'mvrv')}", f"7일 전 {_v(oc, 'mvrv_7d_ago')}")
         add("온체인", "거래소 순유입", _usd(oc.get("exchange_netflow_usd_latest_day")), f"7일 합 {_usd(oc.get('exchange_netflow_usd_sum_7d'))} · + = 입금 우세")
         add("온체인", "거래소 보유 BTC", _big(oc.get("exchange_balance_btc")), f"7일 {_sgn(oc.get('exchange_balance_change_7d_pct'), '.2f')}%")
         add("온체인", "활성 주소", _big(oc.get("active_addresses")), f"7일 평균 대비 {_sgn(oc.get('active_addresses_vs_7d_avg_pct'), '.1f')}%")
@@ -214,5 +220,5 @@ def display_rows(m: dict[str, Any]) -> list[dict[str, str]]:
     if st:
         add("자금", "스테이블 공급", _usd(st.get("supply_usd")), f"7일 {_sgn(st.get('change_7d_pct'), '.2f')}% · 30일 {_sgn(st.get('change_30d_pct'), '.2f')}%")
     if se:
-        add("심리", "공포·탐욕", f"{se.get('now', '–')} {se.get('label') or ''}".strip(), f"어제 {se.get('yesterday', '–')} · 7일 전 {se.get('7d_ago', '–')}")
+        add("심리", "공포·탐욕", f"{_v(se, 'now')} {se.get('label') or ''}".strip(), f"어제 {_v(se, 'yesterday')} · 7일 전 {_v(se, '7d_ago')}")
     return rows

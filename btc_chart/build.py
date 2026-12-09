@@ -56,7 +56,12 @@ def build(hours: int, out_path: Path, utc_offset: int, skip: set[str], fvg_per_t
 
     # The chart is Binance USDT-M perpetual futures; spot is only used for the spot CVD and the Coinbase premium.
     bars = src.binance_klines(src.BINANCE_FUT_KLINES, "BTCUSDT", "1h", min(hours + WARMUP, 1000))
-    spot_bars = src.binance_klines(src.BINANCE_SPOT_KLINES, "BTCUSDT", "1h", min(hours + WARMUP, 1000))
+    try:   # spot only feeds the spot CVD and the premium: its outage must not stop the whole page
+        spot_bars = src.binance_klines(src.BINANCE_SPOT_KLINES, "BTCUSDT", "1h", min(hours + WARMUP, 1000))
+        spot_error = None
+    except SourceError as e:
+        spot_bars, spot_error = [], f"현물 시세 없음: {e}"
+        print(f"[spot] {spot_error}", file=sys.stderr)
     closes = [b.close for b in bars]
     view = bars[-hours:]
     hour_ts = [b.t for b in view]
@@ -65,7 +70,11 @@ def build(hours: int, out_path: Path, utc_offset: int, skip: set[str], fvg_per_t
     fvgs = []
     last_price = bars[-1].close
     for label, interval, tf_ms, limit in FVG_FRAMES:
-        candles = src.binance_klines(src.BINANCE_FUT_KLINES, "BTCUSDT", interval, limit)
+        try:   # one failing timeframe only drops its own FVG zones
+            candles = src.binance_klines(src.BINANCE_FUT_KLINES, "BTCUSDT", interval, limit)
+        except SourceError as e:
+            print(f"[fvg {label}] {e}", file=sys.stderr)
+            continue
         zones = find_fvgs(candles, label, tf_ms, now_ms)
         fvgs += [z._asdict() for z in nearest(zones, last_price, fvg_per_tf)]
 
@@ -74,6 +83,8 @@ def build(hours: int, out_path: Path, utc_offset: int, skip: set[str], fvg_per_t
         error, values = None, None
         if key in skip:
             error = "건너뜀"
+        elif key == "binance_spot" and spot_error:
+            error = spot_error
         else:
             try:
                 deltas = collect_cvd(key, bars, spot_bars)
@@ -90,6 +101,8 @@ def build(hours: int, out_path: Path, utc_offset: int, skip: set[str], fvg_per_t
         error, values = None, None
         if key in skip:
             error = "건너뜀"
+        elif key == "cb_premium" and spot_error:
+            error = spot_error
         else:
             try:
                 values = collect_extra(key, hours, now_ms, hour_ts, spot_bars)
@@ -135,10 +148,15 @@ def build(hours: int, out_path: Path, utc_offset: int, skip: set[str], fvg_per_t
     if ai_mode == "compare":   # one-off: same facts at several effort levels, report in out/ai_compare.md
         ai.compare(payload, out_dir)
     elif ai_mode != "off":
-        payload["ai"] = ai.run(payload, out_dir, mode=ai_mode, now_ms=now_ms)
+        info = ai.run(payload, out_dir, mode=ai_mode, now_ms=now_ms)
+        if info:   # the page shows the reports only: internal status text (key path, SDK errors) and spend stay local
+            payload["ai"] = {k: v for k, v in info.items() if k != "status"}
+            for j in payload["ai"].values():
+                if isinstance(j, dict):
+                    j.pop("last_cost_usd", None)
     html = (HERE / "template.html").read_text(encoding="utf-8")
-    # "</" is escaped so exchange error text can never close the <script> block early.
-    data = json.dumps(payload, separators=(",", ":")).replace("</", "<\\/")
+    # every "<" is escaped so injected text can never close the <script> block or open a comment inside it.
+    data = json.dumps(payload, separators=(",", ":")).replace("<", "\\u003c")
     echarts_js = (HERE / "vendor" / "echarts.min.js").read_text(encoding="utf-8")
     html = html.replace("/*__ECHARTS__*/", echarts_js).replace("/*__DATA__*/null", data)
     out_path.parent.mkdir(parents=True, exist_ok=True)

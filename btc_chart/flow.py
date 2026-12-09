@@ -189,7 +189,11 @@ def collect(cache_dir: Path, now_ms: int, budget_sec: float = 240.0, days: int =
     for day in day_list:
         if not (cache / f"{day}.json").exists() and stop_at is not None and clock() > stop_at:
             continue                                      # out of download time: a later build continues with the older days
-        d = load_day(day, cache, fetch)
+        try:
+            d = load_day(day, cache, fetch)
+        except Exception as e:   # one bad day (timeout, broken zip) must not blank the whole chart: skip it, retry next build
+            print(f"[flow:{market}] {day}: {type(e).__name__}: {str(e)[:100]}", file=sys.stderr)
+            continue
         if not d:
             continue
         last_id = max(last_id, d["last_id"])
@@ -200,7 +204,7 @@ def collect(cache_dir: Path, now_ms: int, budget_sec: float = 240.0, days: int =
     except (OSError, ValueError):
         live = {"hours": {}, "cursor": 0}
     if last_id:
-        calls = catch_up(live, last_id + 1, now_ms, budget_sec, rest, sleep) if now_ms else 0
+        calls = catch_up(live, last_id + 1, now_ms, budget_sec, rest, sleep, clock) if now_ms else 0
         cache.mkdir(parents=True, exist_ok=True)
         lf.write_text(json.dumps(live), encoding="utf-8")
         print(f"[flow:{market}] live catch-up: {calls} calls, cursor {live['cursor']}", file=sys.stderr)

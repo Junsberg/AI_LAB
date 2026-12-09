@@ -176,7 +176,9 @@ def parse_analysis(text: str) -> dict[str, Any]:
 
 
 def batch_cost(model: str, input_tokens: int, output_tokens: int) -> float:
-    pin, pout = PRICES.get(model, PRICES["claude-opus-5-5"])
+    # a dated id such as "claude-fable-5-2-20261201" still matches its family; unknown models count at the priciest rate
+    known = next((p for m, p in PRICES.items() if model == m or model.startswith(m + "-")), None)
+    pin, pout = known or max(PRICES.values())
     return (input_tokens * pin + output_tokens * pout) / 1e6 * BATCH_DISCOUNT
 
 
@@ -238,6 +240,13 @@ def load_state(path: Path) -> dict[str, Any]:
         st["jobs"][n].update(raw.get("jobs", {}).get(n, {}))
     st["spend"].update(raw.get("spend", {}))
     return st
+
+
+def _save_state(path: Path, state: dict[str, Any]) -> None:
+    """Write via a temp file so an interrupted write can never wipe the spend history (= the budget cap)."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def _day(ms: int) -> str:
@@ -320,7 +329,18 @@ def _fail(job: dict[str, Any], why: str) -> str:
     return why
 
 
-def _collect(client: Any, name: str, state: dict[str, Any], batch_id: str, now_ms: int) -> str:
+def _record_cost(state: dict[str, Any], name: str | None, now_ms: int, cost: float) -> None:
+    """Book a cost in total, per day (the rolling cap reads this) and per job."""
+    sp = state["spend"]
+    day = sp["by_day"].setdefault(_day(now_ms), {"calls": 0, "usd": 0.0})
+    day["calls"] += 1
+    day["usd"] = round(day["usd"] + cost, 4)
+    sp["total_usd"] = round(sp["total_usd"] + cost, 4)
+    if name:
+        sp["by_job"][name] = round(sp["by_job"].get(name, 0.0) + cost, 4)
+
+
+def _collect(client: Any, name: str, state: dict[str, Any], batch_id: str, now_ms: int, generated_ms: int | None = None) -> str:
     job = state["jobs"][name]
     for res in client.messages.batches.results(batch_id):
         if res.custom_id not in (name, CUSTOM_ID):
@@ -330,39 +350,47 @@ def _collect(client: Any, name: str, state: dict[str, Any], batch_id: str, now_m
             return _fail(job, f"batch result {r.type}: {getattr(getattr(r, 'error', None), 'type', '') or r.type}")
         msg = r.message
         text = next((b.text for b in msg.content if b.type == "text"), "")
+        model = msg.model or "?"
+        cost = batch_cost(model, msg.usage.input_tokens, msg.usage.output_tokens)
+        _record_cost(state, name, now_ms, cost)   # the tokens were billed even when the answer turns out unusable
         try:
             analysis = parse_analysis(text)
         except (ValueError, KeyError, TypeError, AttributeError) as e:
             return _fail(job, f"unparseable answer ({getattr(msg, 'stop_reason', '?')}): {e}")
-        model = msg.model or "?"
-        cost = batch_cost(model, msg.usage.input_tokens, msg.usage.output_tokens)
-        sp = state["spend"]
-        day = sp["by_day"].setdefault(_day(now_ms), {"calls": 0, "usd": 0.0})
-        day["calls"] += 1
-        day["usd"] = round(day["usd"] + cost, 4)
-        sp["total_usd"] = round(sp["total_usd"] + cost, 4)
-        sp["by_job"][name] = round(sp["by_job"].get(name, 0.0) + cost, 4)
-        job.update(analysis=analysis, generated_ms=now_ms, model=model, last_cost_usd=round(cost, 4), failures=0, last_error=None)
-        return f"ok (${cost:.3f}, total ${sp['total_usd']:.2f})"
+        job.update(analysis=analysis, generated_ms=generated_ms or now_ms, model=model, last_cost_usd=round(cost, 4),
+                   failures=0, last_error=None)
+        return f"ok (${cost:.3f}, total ${state['spend']['total_usd']:.2f})"
     return _fail(job, "batch returned no result")
 
 
 def _poll(client: Any, name: str, state: dict[str, Any], now_ms: int) -> str | None:
-    """Check a job's pending batch once. Returns a status message when it finished, else None."""
+    """Check a job's pending batch once. Returns a status message when it finished, else None.
+
+    The batch id is only forgotten once its result was read: if reading fails (network) the next build
+    retries, and a batch that keeps failing is dropped after 6 h so it can never block the job forever.
+    """
     job = state["jobs"][name]
     pend = job["pending"]
-    batch = client.messages.batches.retrieve(pend["id"])
-    if batch.processing_status != "ended":
-        if now_ms - pend["submitted_ms"] > 6 * HOUR:   # stuck: give up, start fresh next time
-            try:
-                client.messages.batches.cancel(pend["id"])
-            except Exception:
-                pass
+    stale = now_ms - pend["submitted_ms"] > 6 * HOUR
+    try:
+        batch = client.messages.batches.retrieve(pend["id"])
+        if batch.processing_status == "ended":
+            # the answer is as old as the fact sheet it was based on, not as old as this collection
+            msg = _collect(client, name, state, pend["id"], now_ms, pend["submitted_ms"])
             job["pending"] = None
-            return _fail(job, "batch took more than 6 h")
-        return None
-    job["pending"] = None
-    return _collect(client, name, state, pend["id"], now_ms)
+            return msg
+    except Exception:
+        if stale:
+            job["pending"] = None
+        raise
+    if stale:   # stuck: give up, start fresh next time
+        try:
+            client.messages.batches.cancel(pend["id"])
+        except Exception:
+            pass
+        job["pending"] = None
+        return _fail(job, "batch took more than 6 h")
+    return None
 
 
 def _previous_report(job: dict[str, Any]) -> dict[str, Any] | None:
@@ -379,7 +407,7 @@ def page_info(state: dict[str, Any], status: dict[str, str], order: tuple[str, .
         j = state["jobs"][n] if n in order else _empty_job()   # a switched-off job disappears from the page
         jobs[n] = {"analysis": j["analysis"], "generated_ms": j["generated_ms"], "model": j["model"],
                    "last_cost_usd": j["last_cost_usd"]}
-    return {"status": status, "spend_total_usd": state["spend"]["total_usd"], **jobs}
+    return {"status": status, **jobs}   # build.py strips "status" before it reaches the public page
 
 
 def run(
@@ -460,7 +488,7 @@ def run(
             status[name] = status.get(name, "") + " | 3 failures in a row: pausing 6 h"
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+        _save_state(path, state)
     except OSError as e:
         print(f"[ai] could not save state: {e}", file=sys.stderr)
     for n in order:
@@ -512,9 +540,9 @@ def compare(
         rows[e] = row
     state = load_state(out_dir / STATE_NAME)   # keep the budget tracker honest
     spent = sum(r.get("cost_usd", 0) for r in rows.values())
-    state["spend"]["total_usd"] = round(state["spend"]["total_usd"] + spent, 4)
+    _record_cost(state, "compare", int(time.time() * 1000), spent)
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / STATE_NAME).write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    _save_state(out_dir / STATE_NAME, state)
     (out_dir / f"ai_compare_{cfg['model']}.json").write_text(json.dumps({"facts": facts, "results": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
     (out_dir / f"ai_compare_{cfg['model']}.md").write_text(_compare_md(rows, efforts), encoding="utf-8")
     return rows

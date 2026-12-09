@@ -95,3 +95,11 @@ def test_ai_fact_sheet_carries_market_context_without_errors():
     facts = ai.market_facts(payload, tf)
     assert facts["market_context"] == {"sentiment": {"now": 55}}   # dominance is not analysed, errors are not sent
     assert "market_context" not in ai.SYSTEM and set(ai.SCHEMA["properties"]["timeframes"]["required"]) == {"4h", "1d"}
+
+
+def test_display_rows_show_dashes_for_none_values():
+    from btc_chart import context
+    rows = context.display_rows({"derivatives": {"long_short_account_ratio": {"now": None, "long_pct": None, "24h_ago": None},
+                                                 "taker_buy_sell_ratio": {"now": None, "avg_24h": None}},
+                                 "sentiment": {"now": None, "yesterday": None, "7d_ago": None}})
+    assert rows and not any("None" in r["v"] or "None" in r["d"] for r in rows)
