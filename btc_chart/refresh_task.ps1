@@ -24,9 +24,13 @@ $log = Join-Path $repo "btc_chart\out\refresh.log"
 New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
 
 # The log is trimmed to its last 300 lines on every run so it cannot grow without bound.
+# Python's stderr goes to its own temp file: with "2>&1" Windows PowerShell 5.1 wraps every stderr line in a
+# NativeCommandError record, which made the log unreadable.
 $cmd = "Set-Location '$repo'; " +
     "`$t = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'; " +
-    "`$o = & '$python' -m btc_chart $ExtraArgs 2>&1 | Out-String; " +
+    "`$so = Join-Path `$env:TEMP 'btc_chart_out.txt'; `$se = Join-Path `$env:TEMP 'btc_chart_err.txt'; " +
+    "Start-Process -FilePath '$python' -ArgumentList '-m btc_chart $ExtraArgs' -NoNewWindow -Wait -RedirectStandardOutput `$so -RedirectStandardError `$se; " +
+    "`$o = ((Get-Content `$so -Raw -ErrorAction SilentlyContinue) + (Get-Content `$se -Raw -ErrorAction SilentlyContinue)); " +
     "Add-Content -Path '$log' -Value ('[' + `$t + '] ' + `$o.Trim()); " +
     "`$k = @(Get-Content '$log' -Tail 300); Set-Content -Path '$log' -Value `$k"
 $action = New-ScheduledTaskAction -Execute "powershell.exe" `

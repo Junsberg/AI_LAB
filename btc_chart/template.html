@@ -58,6 +58,7 @@
   .spacer { flex: 1; }
   .stamp { display: inline-flex; align-items: center; gap: 6px; }
   .live { width: 7px; height: 7px; border-radius: 50%; background: var(--up); box-shadow: 0 0 0 3px color-mix(in srgb, var(--up) 22%, transparent); }
+  .buildage { margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-size: 11px; font-weight: 700; color: var(--s4); background: color-mix(in srgb, var(--s4) 16%, transparent); white-space: nowrap; }
   .stale .live { background: var(--s4); box-shadow: 0 0 0 3px color-mix(in srgb, var(--s4) 25%, transparent); }
   .icon { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border-radius: 11px; color: var(--fg2); background: var(--card);
     border: 1px solid var(--rule); cursor: pointer; box-shadow: var(--shadow); }
@@ -293,7 +294,7 @@
     <div class="top">
       <div class="brand"><span class="logo">₿</span>BTC<small>· Binance 선물</small></div>
       <div class="spacer"></div>
-      <div class="stamp" id="stamp"><span class="live"></span><span id="ago">연결 중…</span></div>
+      <div class="stamp" id="stamp"><span class="live"></span><span id="ago">연결 중…</span><span class="buildage" id="buildage" hidden></span></div>
       <button class="icon" id="theme" aria-label="라이트/다크 전환" title="라이트/다크 전환"></button>
     </div>
     <div class="hero">
@@ -1197,6 +1198,14 @@ function setLive(status) {
   $('mq-live').textContent = status === 'live' ? 'LIVE' : '재연결 중'; $('ago').textContent = status === 'live' ? 'LIVE · 1초 갱신' : status === 'connecting' ? '연결 중…' : '연결 끊김 · 재연결 중';
   el.title = D.generated ? `빌드 ${D.generated} ${D.tz}` : '';
 }
+/** The page's own tables (indicators, order-size CVD, AI) are rebuilt hourly by the scheduled task: say so when that stopped. */
+function paintBuildAge() {
+  const el = $('buildage'); if (!el || !D.generated_ms) return;
+  const h = (Date.now() - D.generated_ms) / 3600e3;
+  el.hidden = h < 2.5;
+  if (!el.hidden) { el.textContent = h < 48 ? `지표 ${Math.floor(h)}시간 전 기준` : `지표 ${Math.floor(h / 24)}일 전 기준`; el.title = '시세·차트는 실시간이지만, 시장 지표·주문 크기별 CVD·AI 해설은 마지막 빌드 시점 기준이에요 (예약 작업이 멈췄을 수 있어요).'; }
+}
+paintBuildAge(); setInterval(paintBuildAge, 60000);
 function connect() {
   clearTimeout(wsTimer);
   if (ws) { ws.onopen = ws.onmessage = ws.onclose = ws.onerror = null; try { ws.close(); } catch (e) {} ws = null; }   // never keep two sockets

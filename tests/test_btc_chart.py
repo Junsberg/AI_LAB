@@ -197,3 +197,32 @@ def test_js_cumsum_rebase_and_aggregation():
     assert out["rb"] == [None, -2, 0, 0, -4]  # re-based so index 3 - 1 == 0 (value at i0-1 = 3)
     assert out["agg"] == [[0, 10], [14400000, 10]]  # first bucket complete (4 hours); second is the forming one
     assert out["cl"] == [[0, 6], [14400000, 7]]
+
+
+def test_http_json_retries_once_with_the_bundled_intermediates_on_cert_errors(monkeypatch):
+    import io
+    import ssl
+    import urllib.error
+    import urllib.request
+    from btc_chart import sources
+
+    calls = []
+
+    def fake_urlopen(req, timeout=0, context=None):
+        calls.append(context)
+        if context is None:
+            raise urllib.error.URLError(ssl.SSLCertVerificationError("unable to get issuer certificate"))
+        return io.BytesIO(b'{"ok": 1}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(sources, "_fallback_context", lambda: "ctx")
+    monkeypatch.setattr(sources.time, "sleep", lambda s: None)
+    assert sources.http_json("https://example.test/x") == {"ok": 1}
+    assert calls == [None, "ctx"]
+
+
+def test_the_vendored_intermediate_certificate_loads():
+    from btc_chart import sources
+    sources._fallback_ctx = None
+    assert sources._fallback_context() is not None
+    assert list(sources._CERT_DIR.glob("*.pem"))

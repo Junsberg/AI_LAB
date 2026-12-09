@@ -7,6 +7,7 @@ Binance spot via the ``data-api.binance.vision`` market-data mirror.
 from __future__ import annotations
 
 import json
+import ssl
 import sys
 import time
 import urllib.error
@@ -52,14 +53,36 @@ def _http_error(e: urllib.error.HTTPError, url: str) -> str:
     return f"HTTP {e.code} {urllib.parse.urlsplit(url).netloc}: {msg}"
 
 
+_CERT_DIR = Path(__file__).parent / "vendor" / "certs"
+_fallback_ctx: ssl.SSLContext | None = None
+
+
+def _fallback_context() -> ssl.SSLContext:
+    """Full verification, for servers that omit their intermediate certificate (e.g. community-api.coinmetrics.io):
+    roots from certifi when installed (plus the system store) and the intermediates vendored in ``vendor/certs``."""
+    global _fallback_ctx
+    if _fallback_ctx is None:
+        ctx = ssl.create_default_context()
+        try:
+            import certifi
+            ctx.load_verify_locations(cafile=certifi.where())
+        except ImportError:
+            pass
+        for pem in sorted(_CERT_DIR.glob("*.pem")):
+            ctx.load_verify_locations(cafile=str(pem))
+        _fallback_ctx = ctx
+    return _fallback_ctx
+
+
 def http_json(url: str, params: dict[str, Any] | None = None, retries: int = 4) -> Any:
     if params:
         url = f"{url}?{urllib.parse.urlencode(params)}"
     last: Exception | None = None
+    ctx: ssl.SSLContext | None = None
     for attempt in range(retries):
         try:
             req = urllib.request.Request(url, headers=_UA)
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=20, context=ctx) as resp:
                 return json.load(resp)
         except urllib.error.HTTPError as e:
             if e.code not in (429, 500, 502, 503, 504):
@@ -67,6 +90,9 @@ def http_json(url: str, params: dict[str, Any] | None = None, retries: int = 4) 
             last = e
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
             last = e
+            if isinstance(getattr(e, "reason", None), ssl.SSLCertVerificationError) and ctx is None:
+                ctx = _fallback_context()   # retry once, immediately, with the bundled intermediates (still verified)
+                continue
         time.sleep(2**attempt)
     raise SourceError(f"{urllib.parse.urlsplit(url).netloc}: {last}")
 
