@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from . import freshness
 from . import sources as src
 from .indicators import ema
 from .sources import HOUR
@@ -75,15 +76,25 @@ You receive a JSON fact sheet (numbers already computed). The chart and its cand
 - timeframes: one short sentence each for 4h and 1d (trend vs EMAs, and anything notable).
 - flow: at most 3 sentences tying flows, positioning and the backdrop into one reading. On-chain is daily and its newest day is preliminary; say so only if you lean on it.
 - watch: 2-3 price zones from the fact sheet (FVG, EMAs, range edges), each with a short reason.
+- Each timeframe's newest candle may still be forming (see last_candle / forming_candle): its numbers move until it closes, so never call it a confirmed close; lean on last_closed_close for what is settled.
+- data_freshness shows when each cached source became final; sources in stale_sources_left_out were removed because they are too old: do not mention their numbers, say only that they are out of date if it matters.
 - caveats: at most 2, only limits that affect how to read this briefing."""
 
 
 # ---------------------------------------------------------------- facts
 
 
-def summarize_candles(interval: str, candles: list[src.Candle]) -> dict[str, Any]:
+TF_MS = {"4h": 4 * HOUR, "1d": 24 * HOUR}
+
+
+def summarize_candles(interval: str, candles: list[src.Candle], now_ms: int | None = None) -> dict[str, Any]:
     closes = [c.close for c in candles]
     last = closes[-1]
+    tf_ms = TF_MS.get(interval)
+    forming = None   # the newest candle is still open: say so, so it is never described as a confirmed close
+    if now_ms and tf_ms and len(candles) > 1 and candles[-1].t + tf_ms > now_ms:
+        forming = {"opened_utc": datetime.fromtimestamp(candles[-1].t / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                   "progress_pct": round((now_ms - candles[-1].t) / tf_ms * 100), "last_closed_close": round(closes[-2], 1)}
 
     def chg(n: int) -> float | None:
         return round((last / closes[-1 - n] - 1) * 100, 2) if len(closes) > n else None
@@ -97,6 +108,8 @@ def summarize_candles(interval: str, candles: list[src.Candle]) -> dict[str, Any
     recent = candles[-100:]
     return {
         "interval": interval,
+        "last_candle": "forming (still open, stats below include it)" if forming else "closed",
+        "forming_candle": forming,
         "last_close": round(last, 1),
         "change_pct_over_candles": {"6": chg(6), "24": chg(24), "96": chg(96)},
         "ema": emas,
@@ -107,8 +120,9 @@ def summarize_candles(interval: str, candles: list[src.Candle]) -> dict[str, Any
 
 
 def fetch_timeframes(limit: int = 500) -> dict[str, Any]:
+    now_ms = int(time.time() * 1000)
     return {
-        tf: summarize_candles(tf, src.binance_klines(src.BINANCE_FUT_KLINES, "BTCUSDT", tf, limit)) for tf in TFS
+        tf: summarize_candles(tf, src.binance_klines(src.BINANCE_FUT_KLINES, "BTCUSDT", tf, limit), now_ms) for tf in TFS
     }
 
 
@@ -125,6 +139,7 @@ def market_facts(payload: dict[str, Any], timeframes: dict[str, Any]) -> dict[st
     extra = {p["key"]: p["values"] for p in payload.get("extra", [])}
     oi = extra.get("binance_oi") or []
     prem = [v for v in (extra.get("cb_premium") or [])[-24:] if v is not None]
+    stale = freshness.stale_keys(payload.get("freshness") or [])   # too old to describe as "now": leave it out, say so
     oi_now = next((v for v in reversed(oi) if v is not None), None)
     oi_24 = oi[-25] if len(oi) >= 25 else None
     return {
@@ -140,7 +155,12 @@ def market_facts(payload: dict[str, Any], timeframes: dict[str, Any]) -> dict[st
             "now": round(prem[-1], 3) if prem else None,
             "avg_24h": round(sum(prem) / len(prem), 3) if prem else None,
         },
-        "market_context": {k: v for k, v in (payload.get("market") or {}).items() if k not in ("errors", "dominance")},
+        "market_context": {k: v for k, v in (payload.get("market") or {}).items()
+                           if k not in ("errors", "dominance") and not (k == "onchain" and "onchain" in stale)},
+        "data_freshness": [{"source": r["label"], "final_at_utc": datetime.fromtimestamp(r["asof_ms"] / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M"),
+                            "age_hours": round(max(0, int(payload.get("generated_ms") or 0) - r["asof_ms"]) / 3600e3, 1), "stale": r["stale"]}
+                           for r in payload.get("freshness") or []],
+        "stale_sources_left_out": sorted(r["label"] for r in payload.get("freshness") or [] if r["stale"]),
         "unfilled_fvg_zones": [
             {
                 "tf": z["tf"],

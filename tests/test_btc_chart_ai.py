@@ -394,3 +394,39 @@ def test_dated_and_unknown_model_ids_are_not_underpriced():
 def test_state_file_is_written_atomically(tmp_path):
     run(tmp_path, FakeClient())
     assert (tmp_path / ai.STATE_NAME).exists() and not list(tmp_path.glob("*.tmp"))
+
+
+# ---------------------------------------------------------------- freshness & forming candles
+
+
+def test_forming_candle_is_labelled_and_a_closed_one_is_not():
+    cs = [Candle(i * 4 * HOUR, 100, 101, 99, 100 + i, 1000.0, 600.0) for i in range(300)]
+    now = cs[-1].t + HOUR                                     # one hour into the newest 4h candle
+    f = ai.summarize_candles("4h", cs, now)
+    assert f["forming_candle"]["progress_pct"] == 25 and f["forming_candle"]["last_closed_close"] == cs[-2].close
+    assert "forming" in f["last_candle"]
+    assert ai.summarize_candles("4h", cs, cs[-1].t + 4 * HOUR)["forming_candle"] is None
+    assert ai.summarize_candles("4h", cs)["forming_candle"] is None   # no clock given: unchanged behaviour
+
+
+def test_stale_onchain_is_left_out_of_the_fact_sheet_and_named():
+    from btc_chart import freshness
+    p = payload()
+    p["generated_ms"] = NOW
+    p["market"] = {"onchain": {"as_of": "2026-10-01", "mvrv": 1.2}, "sentiment": {"now": 20}}
+    p["freshness"] = freshness.assess(p, NOW)
+    f = ai.market_facts(p, tf_facts())
+    assert "onchain" not in f["market_context"] and "sentiment" in f["market_context"]
+    assert f["stale_sources_left_out"] == ["온체인"]
+    fresh = dict(p, market={"onchain": {"as_of": "2026-10-20", "mvrv": 1.2}})   # NOW is 2026-10-20 12:00 UTC: yesterday's value is current
+    fresh["freshness"] = freshness.assess(fresh, NOW)
+    assert "onchain" in ai.market_facts(fresh, tf_facts())["market_context"] and not ai.market_facts(fresh, tf_facts())["stale_sources_left_out"]
+
+
+def test_freshness_flags_each_cached_source_by_its_own_limit():
+    from btc_chart import freshness
+    p = {"derivs": {"oi": {"15m": [[NOW - 20 * 60_000 * 1, 1, 1, 1, 1]]}, "stable": [[NOW - 5 * 24 * HOUR, 1.0]]},
+         "flow": {"t": [NOW - 6 * HOUR]}, "flow_spot": {"t": [NOW - HOUR]}}
+    rows = {r["key"]: r["stale"] for r in freshness.assess(p, NOW)}
+    assert rows == {"oi": False, "flow_spot": False, "flow": True, "stable": True}
+    assert freshness.assess({}, NOW) == []
