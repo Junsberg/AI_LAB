@@ -226,3 +226,18 @@ def test_the_vendored_intermediate_certificate_loads():
     sources._fallback_ctx = None
     assert sources._fallback_context() is not None
     assert list(sources._CERT_DIR.glob("*.pem"))
+
+
+@pytest.mark.skipif(NODE is None, reason="node not installed")
+def test_every_script_block_of_the_page_parses(tmp_path):
+    """A single stray character in template.html blanks the whole page (all behaviour lives in its scripts)."""
+    import re
+    html = (Path(__file__).parent.parent / "btc_chart" / "template.html").read_text(encoding="utf-8")
+    html = html.replace("/*__ECHARTS__*/", "").replace("/*__DATA__*/null", "null")
+    blocks = re.findall(r"<script[^>]*>(.*?)</script>", html, re.S)
+    assert blocks
+    for i, code in enumerate(blocks):
+        f = tmp_path / f"s{i}.js"
+        f.write_text(code, encoding="utf-8")
+        r = subprocess.run([NODE, "--check", str(f)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr[:500]

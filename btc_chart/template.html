@@ -1209,8 +1209,7 @@ function paintBuildAge() {
   else if (old.length) { parts.push(old.map(r => r.label.replace('주문 크기별 ', '').replace('미결제약정(OI)', 'OI')).slice(0, 2).join('·') + ' 지연'); }
   old.forEach(r => tips.push(`${r.label}: 마지막 확정값이 ${ago(now - r.asof_ms)} 전이에요.`));
   el.hidden = !parts.length;
-  if (parts.length) { el.textContent = parts.join(' · '); el.title = tips.join('
-'); }
+  if (parts.length) { el.textContent = parts.join(' · '); el.title = tips.join('\n'); }
 }
 paintBuildAge(); setInterval(paintBuildAge, 60000);
 function connect() {
