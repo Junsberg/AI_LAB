@@ -126,6 +126,7 @@
   .pval .d { font-size: 12px; font-weight: 600; }
 
   /* FVG */
+  .fvgbar { margin-bottom: 10px; } .vrow .seg button { padding: 3px 10px; }
   .fvg { display: grid; gap: 6px; margin-top: 10px; }
   .fr { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 12px;
     background: color-mix(in srgb, var(--c) 9%, transparent); border-left: 3px solid var(--c); font-variant-numeric: tabular-nums; }
@@ -325,6 +326,7 @@
             <div class="vrow"><label for="v-cvd">현물·선물 CVD</label><input type="checkbox" class="sw" id="v-cvd" data-k="cvd"></div>
             <div class="vrow"><label for="v-oi">OI 캔들</label><input type="checkbox" class="sw" id="v-oi" data-k="oi"></div>
             <div class="vrow"><label for="v-fvg">FVG 구간 표시</label><input type="checkbox" class="sw" id="v-fvg" data-k="fvg"></div>
+            <div class="vrow"><span>FVG 시간대</span><div class="seg fvgf" role="group" aria-label="FVG 시간대"><button data-f="all">전체</button><button data-f="4H">4H</button><button data-f="1D">1D</button></div></div>
             <div class="vrow"><label for="v-ema">EMA 선</label><input type="checkbox" class="sw" id="v-ema" data-k="ema"></div>
             <div class="vrow vs"><label for="v-h">지표 높이</label><input type="range" id="v-h" min="72" max="240" step="4"><output id="v-ho"></output></div>
             <button class="vreset" id="v-reset">기본값으로</button>
@@ -343,6 +345,7 @@
       </section>
       <details class="card fvgc" data-sec="fvg" id="fvgbox">
         <summary class="chead"><div><h2>FVG 맵</h2><div class="sub">4H · 1D, 아직 채워지지 않은 구간 · 눌러서 펼치기</div></div></summary>
+        <div class="fvgbar"><div class="seg fvgf" role="group" aria-label="FVG 시간대"><button data-f="all">전체</button><button data-f="4H">4H</button><button data-f="1D">1D</button></div></div>
         <div id="fvgmap"></div>
       </details>
       <section class="card ai" data-sec="ai" id="ai" hidden>
@@ -627,11 +630,13 @@ function yRange() {
   const pad = (hi - lo) * 0.08 || 1;
   return [lo - pad, hi + pad];
 }
+/** Zones of the timeframe chosen in the FVG filter (all / 4H / 1D). */
+function fvgShown() { return VIEW.ftf === '4H' || VIEW.ftf === '1D' ? fvgZones.filter(z => z.tf === VIEW.ftf) : fvgZones; }
 function zoneBoxes(T, ymin, ymax) {
   const n = S.K.length, tiny = narrow();
   // 4H and 1D zones often share edges: give each timeframe its own label column (left of the price tag) and its own box style
   const dx = { '4H': tiny ? -54 : -70, '1D': tiny ? -118 : -150 };
-  return (VIEW.fvg ? fvgZones : []).filter(z => z.hi > ymin && z.lo < ymax).map(z => {
+  return (VIEW.fvg ? fvgShown() : []).filter(z => z.hi > ymin && z.lo < ymax).map(z => {
     let i0 = S.times.findIndex(t => t >= z.t); if (i0 < 0) return null;
     const col = z.kind === 'bull' ? T.bull : T.bear, d1 = z.tf === '1D';
     return [
@@ -914,8 +919,8 @@ function paintFlowSub(T, live) {
 /* ---------- FVG list ---------- */
 function fvgList(T) {
   const price = tick ? tick.c : lastPrice();
-  const rows = fvgZones.map(z => ({ z, mid: (z.lo + z.hi) / 2 })).sort((a, b) => b.mid - a.mid);
-  if (!rows.length) return '<div class="none">아직 채워지지 않은 FVG가 없어요</div>';
+  const rows = fvgShown().map(z => ({ z, mid: (z.lo + z.hi) / 2 })).sort((a, b) => b.mid - a.mid);
+  if (!rows.length) return `<div class="none">${VIEW.ftf === 'all' ? '아직 채워지지 않은 FVG가 없어요' : VIEW.ftf + '에는 아직 채워지지 않은 FVG가 없어요'}</div>`;
   const line = ({ z, mid }) => {
     const col = z.kind === 'bull' ? T.bull : T.bear, pct = (mid / price - 1) * 100;
     return `<div class="fr" style="--c:${col}"><span class="tf">${z.tf}</span>` +
@@ -1015,7 +1020,7 @@ $('aibar').addEventListener('click', () => {
 function paintFvg(T) { const h = fvgList(T); if (h !== fvgSig) { fvgSig = h; $('fvgmap').innerHTML = h; } }
 
 /* ---------- view settings (which charts, heights) and the split handle; remembered per device ---------- */
-const VIEW_DEFAULT = { fm: 'spot', flow: 1, cvd: 1, oi: 1, fvg: 1, mainH: 0, subH: 0 };   // 0 = the responsive CSS default
+const VIEW_DEFAULT = { fm: 'spot', flow: 1, cvd: 1, oi: 1, fvg: 1, ftf: 'all', mainH: 0, subH: 0 };   // 0 = the responsive CSS default
 const VIEW = (() => { try { return { ...VIEW_DEFAULT, ...JSON.parse(lsGet('btc-view', '{}')) }; } catch (e) { return { ...VIEW_DEFAULT }; } })();
 const MAIN_MIN = 280, MAIN_MAX = 780, SUB_MIN = 72, SUB_MAX = 240;
 $('fmk').addEventListener('click', e => { const b = e.target.closest('button'); if (!b || b.disabled) return; VIEW.fm = b.dataset.m; applyView(true); });
@@ -1023,6 +1028,7 @@ function applyView(redraw) {
   const r = document.documentElement.style;
   VIEW.mainH ? r.setProperty('--main-h', VIEW.mainH + 'px') : r.removeProperty('--main-h');
   VIEW.subH ? r.setProperty('--sub-h', VIEW.subH + 'px') : r.removeProperty('--sub-h');
+  for (const b of document.querySelectorAll('.fvgf button')) b.classList.toggle('on', b.dataset.f === VIEW.ftf);
   for (const k of ['flow', 'cvd', 'oi']) $('sub-' + k).parentElement.style.display = VIEW[k] ? '' : 'none';   // label + chart go together
   for (const el of document.querySelectorAll('#viewpop input.sw')) el.checked = el.dataset.k === 'ema' ? EMA_PERIODS.some(k => state.ema[k]) : !!VIEW[el.dataset.k];
   const h = VIEW.subH || parseFloat(getComputedStyle($('sub-cvd')).height) || 116;
@@ -1039,6 +1045,7 @@ $('viewpop').addEventListener('change', e => {
   if (el.dataset.k === 'ema') { $('emaall').click(); return; }
   VIEW[el.dataset.k] = el.checked ? 1 : 0; applyView(true);
 });
+document.addEventListener('click', e => { const b = e.target.closest('.fvgf button'); if (!b) return; e.preventDefault(); e.stopPropagation(); VIEW.ftf = b.dataset.f; applyView(true); });   // also inside <summary>: must not fold the card
 $('v-h').addEventListener('input', e => { VIEW.subH = +e.target.value; applyView(true); });
 $('v-reset').addEventListener('click', () => { Object.assign(VIEW, VIEW_DEFAULT); applyView(true); });
 (() => {   // 101: drag the handle to resize the price chart (indicators keep their size), double-click or Home to reset
